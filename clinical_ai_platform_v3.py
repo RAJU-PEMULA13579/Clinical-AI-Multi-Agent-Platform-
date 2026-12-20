@@ -41,7 +41,7 @@ def extract_pdf_chunks(uploaded_file, doc_name: str, chunk_size: int = 1500):
     return chunks, len(reader.pages)
 
 def get_embedding(text: str, api_key: str):
-    """టెక్స్ట్‌ను Gemini text-embedding-004 ఉపయోగించి Vector (సంఖ్యల లిస్ట్) గా మారుస్తుంది."""
+    """text Gemini text-embedding-004 use Vector change to numbers"""
     client = genai.Client(api_key=api_key)
     res = client.models.embed_content(
         model="text-embedding-004",
@@ -50,19 +50,19 @@ def get_embedding(text: str, api_key: str):
     return np.array(res.embeddings[0].values, dtype=np.float32)
 
 def cosine_similarity(vec_a, vec_b) -> float:
-    """రెండు వెక్టర్స్ మధ్య ఎంత అర్థ-సామ్యం (semantic similarity) ఉందో లెక్కిస్తుంది."""
+    """(semantic similarity) """
     denom = np.linalg.norm(vec_a) * np.linalg.norm(vec_b)
     if denom == 0:
         return 0.0
     return float(np.dot(vec_a, vec_b) / denom)
 
 def search_semantic_rag_chunks(query: str, chunks: list, api_key: str, top_k: int = 5) -> str:
-    """Semantic Vector Search: ప్రశ్న అర్థం ఆధారంగా టాప్ రిలవెంట్ SAP/aCRF పేజీలను వెతుకుతుంది."""
+    """Semantic Vector Search: SAP/aCRF ."""
     if not chunks:
         return "No PDF uploaded. Using default Study DEMO-001 rules: SAFFL='Y' for non-missing RFSTDTC."
     try:
         query_vec = get_embedding(query, api_key)
-        # ప్రతి chunk కి embedding ఒకేసారి తయారు చేసి cached ఉంచుకోవడం (ఫాస్ట్ రన్ కోసం)
+       
         scored = []
         for c in chunks:
             if "embedding" not in c:
@@ -77,7 +77,7 @@ def search_semantic_rag_chunks(query: str, chunks: list, api_key: str, top_k: in
             results.append(f"[{c['source']} | Page {c['page']} | Similarity: {score:.2f}]\n{c['text']}")
         return "\n\n---\n\n".join(results)
     except Exception as e:
-        # ఏదైనా Embedding API సమస్య వస్తే సేఫ్‌గా Keyword Search కి ఫాల్‌బ్యాక్ అవుతుంది
+      
         return f"Semantic search fallback ({e}). Please ensure API key is valid."
 
 # ==========================================================
