@@ -1,5 +1,6 @@
 from io import BytesIO, StringIO
 from docx import Document
+from docx.shared import Inches
 import numpy as np
 import re
 import matplotlib.pyplot as plt
@@ -41,7 +42,7 @@ def extract_pdf_chunks(uploaded_file, doc_name: str, chunk_size: int = 1500):
     return chunks, len(reader.pages)
 
 def get_embedding(text: str, api_key: str):
-    """text Gemini text-embedding-004 use Vector change to numbers"""
+    """టెక్స్ట్‌ను Gemini text-embedding-004 ఉపయోగించి Vector (సంఖ్యల లిస్ట్) గా మారుస్తుంది."""
     client = genai.Client(api_key=api_key)
     res = client.models.embed_content(
         model="text-embedding-004",
@@ -50,19 +51,19 @@ def get_embedding(text: str, api_key: str):
     return np.array(res.embeddings[0].values, dtype=np.float32)
 
 def cosine_similarity(vec_a, vec_b) -> float:
-    """(semantic similarity) """
+    """రెండు వెక్టర్స్ మధ్య ఎంత అర్థ-సామ్యం (semantic similarity) ఉందో లెక్కిస్తుంది."""
     denom = np.linalg.norm(vec_a) * np.linalg.norm(vec_b)
     if denom == 0:
         return 0.0
     return float(np.dot(vec_a, vec_b) / denom)
 
 def search_semantic_rag_chunks(query: str, chunks: list, api_key: str, top_k: int = 5) -> str:
-    """Semantic Vector Search: SAP/aCRF ."""
+    """Semantic Vector Search: ప్రశ్న అర్థం ఆధారంగా టాప్ రిలవెంట్ SAP/aCRF పేజీలను వెతుకుతుంది."""
     if not chunks:
         return "No PDF uploaded. Using default Study DEMO-001 rules: SAFFL='Y' for non-missing RFSTDTC."
     try:
         query_vec = get_embedding(query, api_key)
-       
+        # ప్రతి chunk కి embedding ఒకేసారి తయారు చేసి cached ఉంచుకోవడం (ఫాస్ట్ రన్ కోసం)
         scored = []
         for c in chunks:
             if "embedding" not in c:
@@ -77,7 +78,7 @@ def search_semantic_rag_chunks(query: str, chunks: list, api_key: str, top_k: in
             results.append(f"[{c['source']} | Page {c['page']} | Similarity: {score:.2f}]\n{c['text']}")
         return "\n\n---\n\n".join(results)
     except Exception as e:
-      
+        # ఏదైనా Embedding API సమస్య వస్తే సేఫ్‌గా Keyword Search కి ఫాల్‌బ్యాక్ అవుతుంది
         return f"Semantic search fallback ({e}). Please ensure API key is valid."
 
 # ==========================================================
@@ -238,7 +239,7 @@ def get_adtte_survival_summary() -> str:
     return " | ".join(lines)
 
 
-def generate_docx_report(prog_text: str, qc_text: str) -> bytes:
+def generate_docx_report(prog_text: str, qc_text: str, km_fig=None) -> bytes:
     """Programmer Agent CSR output & QC Audit report in professinol Word (.docx) change to file"""
     doc = Document()
     doc.add_heading("Clinical Study Report (CSR) & QC Audit", level=0)
@@ -249,6 +250,13 @@ def generate_docx_report(prog_text: str, qc_text: str) -> bytes:
         clean_line = line.strip()
         if clean_line:
             doc.add_paragraph(clean_line)
+        
+    if km_fig is not None:
+        img_buf = BytesIO()
+        km_fig.savefig(img_buf, format="png", dpi=150, bbox_inches="tight")
+        img_buf.seek(0)
+        doc.add_heading("Efficacy: Kaplan-Meier Plot (PFS)", level=2)
+        doc.add_picture(img_buf, width=Inches(6.0))        
 
     doc.add_page_break()
 
@@ -362,17 +370,18 @@ if st.session_state.prog_output and st.session_state.qc_output:
         st.info("QC Audit Completed!")
         st.markdown(st.session_state.qc_output)
 
-    st.divider()
-    docx_bytes = generate_docx_report(
-        st.session_state.prog_output, st.session_state.qc_output
-    )
-    
     st.subheader("📈 Efficacy: Kaplan-Meier Plot (PFS)")
     km_fig = plot_kaplan_meier(adtte_df)
     st.pyplot(km_fig)
-    
+
+    st.divider()
+    docx_bytes = generate_docx_report(
+        st.session_state.prog_output,
+        st.session_state.qc_output,
+        km_fig=km_fig,
+    )
     st.download_button(
-        label="📄 Download Automated CSR & QC Report (.docx)",
+        label="📄 Download Automated CSR, Plot & QC Report (.docx)",
         data=docx_bytes,
         file_name="Clinical_CSR_and_QC_Report.docx",
         mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
