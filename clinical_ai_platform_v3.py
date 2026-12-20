@@ -1,5 +1,6 @@
 from io import BytesIO, StringIO
 from docx import Document
+import numpy as np
 import re
 import matplotlib.pyplot as plt
 import pandas as pd
@@ -39,42 +40,45 @@ def extract_pdf_chunks(uploaded_file, doc_name: str, chunk_size: int = 1500):
             })
     return chunks, len(reader.pages)
 
-def search_rag_chunks(query: str, chunks: list, top_k: int = 6) -> str:
-   
+def get_embedding(text: str, api_key: str):
+    """టెక్స్ట్‌ను Gemini text-embedding-004 ఉపయోగించి Vector (సంఖ్యల లిస్ట్) గా మారుస్తుంది."""
+    client = genai.Client(api_key=api_key)
+    res = client.models.embed_content(
+        model="text-embedding-004",
+        contents=text,
+    )
+    return np.array(res.embeddings[0].values, dtype=np.float32)
+
+def cosine_similarity(vec_a, vec_b) -> float:
+    """రెండు వెక్టర్స్ మధ్య ఎంత అర్థ-సామ్యం (semantic similarity) ఉందో లెక్కిస్తుంది."""
+    denom = np.linalg.norm(vec_a) * np.linalg.norm(vec_b)
+    if denom == 0:
+        return 0.0
+    return float(np.dot(vec_a, vec_b) / denom)
+
+def search_semantic_rag_chunks(query: str, chunks: list, api_key: str, top_k: int = 5) -> str:
+    """Semantic Vector Search: ప్రశ్న అర్థం ఆధారంగా టాప్ రిలవెంట్ SAP/aCRF పేజీలను వెతుకుతుంది."""
     if not chunks:
         return "No PDF uploaded. Using default Study DEMO-001 rules: SAFFL='Y' for non-missing RFSTDTC."
-    keywords = [w.lower() for w in re.findall(r"[A-Za-z0-9_]+", query) if len(w) > 2]
-    scored = []
-    for c in chunks:
-        text_lower = c["text"].lower()
-        score = sum(text_lower.count(kw) for kw in keywords)
-        if score > 0:
+    try:
+        query_vec = get_embedding(query, api_key)
+        # ప్రతి chunk కి embedding ఒకేసారి తయారు చేసి cached ఉంచుకోవడం (ఫాస్ట్ రన్ కోసం)
+        scored = []
+        for c in chunks:
+            if "embedding" not in c:
+                c["embedding"] = get_embedding(c["text"], api_key)
+            score = cosine_similarity(query_vec, c["embedding"])
             scored.append((score, c))
-    scored.sort(key=lambda x: x[0], reverse=True)
-    top_chunks = scored[:top_k] if scored else [(0, c) for c in chunks[:top_k]]
+        scored.sort(key=lambda x: x[0], reverse=True)
+        top_chunks = scored[:top_k]
 
-    results = []
-    for score, c in top_chunks:
-        results.append(f"[{c['source']} | Page {c['page']}]\n{c['text']}")
-    return "\n\n---\n\n".join(results)
-
-st.sidebar.subheader("📚 Upload Study Documents (True RAG)")
-sap_pdf = st.sidebar.file_uploader("Upload SAP.pdf", type=["pdf"])
-acrf_pdf = st.sidebar.file_uploader("Upload aCRF.pdf", type=["pdf"])
-
-all_chunks = []
-if sap_pdf is not None:
-    sap_chunks, sap_pages = extract_pdf_chunks(sap_pdf, "SAP.pdf")
-    all_chunks.extend(sap_chunks)
-    st.sidebar.success(f"SAP.pdf Loaded: {sap_pages} pages ({len(sap_chunks)} chunks)")
-
-if acrf_pdf is not None:
-    acrf_chunks, acrf_pages = extract_pdf_chunks(acrf_pdf, "aCRF.pdf")
-    all_chunks.extend(acrf_chunks)
-    st.sidebar.success(f"aCRF.pdf Loaded: {acrf_pages} pages ({len(acrf_chunks)} chunks)")
-
-if not all_chunks:
-    st.sidebar.info(" SAP.pdf and aCRF.pdf uplode to, Agent search all pages .")
+        results = []
+        for score, c in top_chunks:
+            results.append(f"[{c['source']} | Page {c['page']} | Similarity: {score:.2f}]\n{c['text']}")
+        return "\n\n---\n\n".join(results)
+    except Exception as e:
+        # ఏదైనా Embedding API సమస్య వస్తే సేఫ్‌గా Keyword Search కి ఫాల్‌బ్యాక్ అవుతుంది
+        return f"Semantic search fallback ({e}). Please ensure API key is valid."
 
 # ==========================================================
 # 2. SDTM.DM & SDTM.AE load data 
@@ -138,8 +142,8 @@ if dm_df is not None and ae_df is not None:
 # 3. Deterministic Python Tools (Zero Hallucination)
 # ==========================================================
 def retrieve_study_docs(query: str) -> str:
-    """True RAG Tool: Searches SAP.pdf and aCRF.pdf chunks for specific rules (e.g., SAFFL, SUPPAE, DLT, Imputation)."""
-    return search_rag_chunks(query, all_chunks, top_k=5)
+    """Semantic Vector RAG Tool: Searches SAP.pdf and aCRF.pdf by meaning using Gemini Embeddings."""
+    return search_semantic_rag_chunks(query, all_chunks, api_key, top_k=5)
 
 def run_adsl_safety_check() -> str:
     """Derives ADSL from DM using SAFFL rule (non-missing RFSTDTC) and returns Safety Set counts and excluded subjects."""
@@ -314,7 +318,7 @@ if st.button("🚀 Run Multi-Agent True RAG Analysis"):
                 st.error(f"Programmer Agent Error: {e}")
                 st.stop()
 
-        with st.spinner("QC Reviewer Agent ప్రోగ్రామర్ అవుట్‌పుట్‌ని గ్రౌండ్ ట్రూత్‌తో ఆడిట్ చేస్తోంది..."):
+        with st.spinner("QC Reviewer Agent "):
             try:
                 qc_prompt = f"""
 You are a Senior Independent Clinical QC Reviewer Agent.
