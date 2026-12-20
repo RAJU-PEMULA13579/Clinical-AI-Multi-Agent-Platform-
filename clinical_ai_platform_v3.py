@@ -1,11 +1,13 @@
 from io import BytesIO, StringIO
 from docx import Document
 import re
+import matplotlib.pyplot as plt
 import pandas as pd
 import streamlit as st
 from pypdf import PdfReader
 from google import genai
 from google.genai import types
+
 
 st.set_page_config(page_title="Clinical AI Platform v3 (True RAG: SAP + aCRF)", layout="wide")
 st.title("🏥 Clinical AI Platform v3 (True RAG + Multi-Agent)")
@@ -17,10 +19,10 @@ api_key = st.sidebar.text_input("Enter your Gemini API Key:", type="password")
 use_sample = st.sidebar.checkbox("Use built-in sample DM & AE data", value=True)
 
 # ==========================================================
-# 1. TRUE CHUNKING RAG ENGINE (53 & 123 పేజీల PDF ల కోసం)
+# 1. TRUE CHUNKING RAG ENGINE (53 & 123 PDF  pages)
 # ==========================================================
 def extract_pdf_chunks(uploaded_file, doc_name: str, chunk_size: int = 1500):
-  
+   
     chunks = []
     reader = PdfReader(uploaded_file)
     for page_num, page in enumerate(reader.pages, start=1):
@@ -38,7 +40,7 @@ def extract_pdf_chunks(uploaded_file, doc_name: str, chunk_size: int = 1500):
     return chunks, len(reader.pages)
 
 def search_rag_chunks(query: str, chunks: list, top_k: int = 6) -> str:
-  
+   
     if not chunks:
         return "No PDF uploaded. Using default Study DEMO-001 rules: SAFFL='Y' for non-missing RFSTDTC."
     keywords = [w.lower() for w in re.findall(r"[A-Za-z0-9_]+", query) if len(w) > 2]
@@ -72,10 +74,10 @@ if acrf_pdf is not None:
     st.sidebar.success(f"aCRF.pdf Loaded: {acrf_pages} pages ({len(acrf_chunks)} chunks)")
 
 if not all_chunks:
-    st.sidebar.info("ఇక్కడ మీ SAP.pdf మరియు aCRF.pdf అప్‌లోడ్ చేస్తే, Agent వాటిలో ఉన్న అన్ని పేజీలను వెతకగలదు.")
+    st.sidebar.info(" SAP.pdf and aCRF.pdf uplode to, Agent search all pages .")
 
 # ==========================================================
-# 2. SDTM.DM & SDTM.AEం
+# 2. SDTM.DM & SDTM.AE load data 
 # ==========================================================
 dm_df, ae_df = None, None
 if use_sample:
@@ -98,6 +100,17 @@ SUBJ-004,Placebo,Fatigue,MILD,N,NOT RELATED
 SUBJ-005,Drug A,Rash,MILD,N,RELATED
 SUBJ-006,Placebo,Headache,MODERATE,N,NOT RELATED"""
 
+    adtte_data = """USUBJID,ARM,PARAMCD,AVAL,CNSR
+SUBJ-001,Drug A,PFS,12.5,0
+SUBJ-002,Drug A,PFS,15.2,1
+SUBJ-003,Drug A,PFS,8.4,0
+SUBJ-004,Drug A,PFS,18.0,1
+SUBJ-005,Placebo,PFS,5.1,0
+SUBJ-006,Placebo,PFS,7.3,0
+SUBJ-007,Placebo,PFS,9.0,1
+SUBJ-008,Placebo,PFS,4.2,0"""
+
+    adtte_df = pd.read_csv(StringIO(adtte_data))
     dm_df = pd.read_csv(StringIO(dm_data))
     ae_df = pd.read_csv(StringIO(ae_data))
 else:
@@ -165,7 +178,64 @@ def get_ae_safety_summary() -> str:
         f"Events by Arm={arm_counts}, Serious AEs (AESER='Y')={sae_text}"
     )
 
+def compute_km_curve(df_arm: pd.DataFrame):
+    """Pure Python/Pandas Kaplan-Meier Survival Curve calculator (CNSR: 0=Event, 1=Censored)."""
+    df_sorted = df_arm.sort_values("AVAL")
+    n_at_risk = len(df_sorted)
+    times = [0.0]
+    surv_probs = [1.0]
+    current_surv = 1.0
+
+    for t, group in df_sorted.groupby("AVAL"):
+        events = (group["CNSR"] == 0).sum()
+        if events > 0:
+            current_surv *= (1 - events / n_at_risk)
+            times.append(float(t))
+            surv_probs.append(float(current_surv))
+        n_at_risk -= len(group)
+
+    # Median Survival Time (50% survival threshold)
+    median_time = None
+    for t, s in zip(times, surv_probs):
+        if s <= 0.5:
+            median_time = t
+            break
+    return times, surv_probs, median_time
+
+def plot_kaplan_meier(adtte_df: pd.DataFrame):
+    """Generates a matplotlib Kaplan-Meier PFS survival plot by Treatment Arm."""
+    fig, ax = plt.subplots(figsize=(7, 4))
+    for arm in sorted(adtte_df["ARM"].unique()):
+        arm_df = adtte_df[adtte_df["ARM"] == arm]
+        times, probs, med = compute_km_curve(arm_df)
+        label = f"{arm} (Median: {med:.1f} mo)" if med is not None else f"{arm} (Median: NR)"
+        ax.step(times, probs, where="post", linewidth=2, label=label)
+
+    ax.axhline(0.5, color="gray", linestyle="--", linewidth=0.8, alpha=0.7)
+    ax.set_title("Kaplan-Meier Plot: Progression-Free Survival (PFS)")
+    ax.set_xlabel("Time (Months)")
+    ax.set_ylabel("Survival Probability")
+    ax.set_ylim(0, 1.05)
+    ax.legend()
+    ax.grid(True, linestyle=":", alpha=0.5)
+    plt.tight_layout()
+    return fig
+
+def get_adtte_survival_summary() -> str:
+    """Calculates exact ADTTE (PFS) survival metrics: Events, Censored, and Median PFS by Treatment Arm."""
+    lines = []
+    for arm in sorted(adtte_df["ARM"].unique()):
+        arm_df = adtte_df[adtte_df["ARM"] == arm]
+        events = int((arm_df["CNSR"] == 0).sum())
+        censored = int((arm_df["CNSR"] == 1).sum())
+        _, _, med = compute_km_curve(arm_df)
+        med_str = f"{med:.1f} months" if med is not None else "Not Reached (NR)"
+        lines.append(f"Arm={arm}: n={len(arm_df)}, Events(CNSR=0)={events}, Censored(CNSR=1)={censored}, Median PFS={med_str}")
+    return " | ".join(lines)
+
+
 def generate_docx_report(prog_text: str, qc_text: str) -> bytes:
+    """Programmer Agent CSR output & QC Audit report in professinol Word (.docx) change to file"""
     doc = Document()
     doc.add_heading("Clinical Study Report (CSR) & QC Audit", level=0)
     doc.add_paragraph("Generated by Clinical AI Multi-Agent Platform (RAG: SAP & aCRF)")
@@ -211,13 +281,13 @@ if "qc_output" not in st.session_state:
 
 if st.button("🚀 Run Multi-Agent True RAG Analysis"):
     if not api_key:
-        st.error(" Gemini API Key enter")
+        st.error(" Gemini API Key ")
     elif dm_df is None or ae_df is None:
-        st.error("దయచేసి DM and AE CSV file uplode")
+        st.error("please DM and AE CSV file uplode")
     else:
         client = genai.Client(api_key=api_key)
 
-        with st.spinner("Programmer Agent SAP/aCRF surch the page, DM & AE run the tool"):
+        with st.spinner("Programmer Agent SAP/aCRF scearch the page  , DM & AE టూrun the tool "):
             try:
                 prog_chat = client.chats.create(
                     model="gemini-3.5-flash-lite",
@@ -227,6 +297,7 @@ if st.button("🚀 Run Multi-Agent True RAG Analysis"):
                             run_adsl_safety_check,
                             get_demographics_stats,
                             get_ae_safety_summary,
+                            get_adtte_survival_summary,
                         ],
                         system_instruction=(
                             "You are an expert Clinical SAS Programmer Agent. "
@@ -243,7 +314,7 @@ if st.button("🚀 Run Multi-Agent True RAG Analysis"):
                 st.error(f"Programmer Agent Error: {e}")
                 st.stop()
 
-        with st.spinner("QC Reviewer Agent ground trute audit to programmer"):
+        with st.spinner("QC Reviewer Agent ప్రోగ్రామర్ అవుట్‌పుట్‌ని గ్రౌండ్ ట్రూత్‌తో ఆడిట్ చేస్తోంది..."):
             try:
                 qc_prompt = f"""
 You are a Senior Independent Clinical QC Reviewer Agent.
@@ -255,6 +326,7 @@ GROUND TRUTH (PYTHON PANDAS):
 - Placebo Demographics: {get_demographics_stats('Placebo')}
 - Overall Total Demographics: {get_demographics_stats('ALL')}
 - Adverse Events: {get_ae_safety_summary()}
+- ADTTE Survival (PFS): {get_adtte_survival_summary()}
 
 PROGRAMMER AGENT OUTPUT:
 {st.session_state.prog_output}
@@ -290,6 +362,11 @@ if st.session_state.prog_output and st.session_state.qc_output:
     docx_bytes = generate_docx_report(
         st.session_state.prog_output, st.session_state.qc_output
     )
+    
+    st.subheader("📈 Efficacy: Kaplan-Meier Plot (PFS)")
+    km_fig = plot_kaplan_meier(adtte_df)
+    st.pyplot(km_fig)
+    
     st.download_button(
         label="📄 Download Automated CSR & QC Report (.docx)",
         data=docx_bytes,
