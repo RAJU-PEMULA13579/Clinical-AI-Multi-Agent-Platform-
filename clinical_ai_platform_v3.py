@@ -374,6 +374,5 @@ if st.session_state.prog_output and st.session_state.qc_output:
         mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     )
     
-    
 
     
