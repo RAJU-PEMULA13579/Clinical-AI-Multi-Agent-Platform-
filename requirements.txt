@@ -1,0 +1,5 @@
+google-genai
+pandas
+streamlit
+pypdf
+python-docx
