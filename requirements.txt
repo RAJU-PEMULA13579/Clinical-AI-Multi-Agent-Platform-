@@ -3,3 +3,4 @@ pandas
 streamlit
 pypdf
 python-docx
+matplotlib
